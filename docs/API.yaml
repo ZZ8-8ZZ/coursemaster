@@ -1,0 +1,1671 @@
+openapi: 3.0.0
+info:
+  title: CoursePush Admin API
+  version: 1.2.2
+  description: CoursePush 管理后台 API 接口文档（最后更新：2026-05-13）
+servers:
+  - url: http://localhost:3200/api/v1
+    description: 本地开发环境
+security:
+  - BearerAuth: []
+paths:
+  # 健康检查
+  /health:
+    get:
+      summary: 服务探活
+      description: 无需认证，返回服务状态与当前时间戳
+      security: []
+      responses:
+        '200':
+          description: 服务正常
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status:
+                    type: string
+                    example: ok
+                  timestamp:
+                    type: string
+                    format: date-time
+
+  # 认证与用户相关
+  /auth/register:
+    post:
+      summary: 注册账号
+      description: |
+        注册新账号。注册完成后，系统会向用户邮箱发送一封验证邮件。
+        用户需要点击邮件中的链接完成验证后才能登录。
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+                - email
+                - password
+              properties:
+                username:
+                  type: string
+                  description: 用户名（可选，不填则由系统自动生成 8 位数字）
+                password:
+                  type: string
+                  description: 登录密码（至少 6 位）
+                displayName:
+                  type: string
+                  description: 显示昵称（可选，不填则由系统自动生成）
+                email:
+                  type: string
+                  format: email
+                  description: 用户邮箱（必填，用于登录和找回密码）
+                redirect:
+                  type: string
+                  format: uri
+                  description: 验证成功后的回跳地址（可选，需在白名单内）
+      responses:
+        '201':
+          description: 注册成功，等待邮箱验证
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                    example: true
+                  data:
+                    type: object
+                    properties:
+                      user:
+                        type: object
+                        properties:
+                          id:
+                            type: integer
+                          username:
+                            type: string
+                          displayName:
+                            type: string
+                          email:
+                            type: string
+                      message:
+                        type: string
+                        example: "注册成功，请查收邮件并完成邮箱验证"
+        '422':
+          description: 参数校验失败
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+  /auth/verify-email:
+    get:
+      summary: 验证邮箱地址
+      description: 用户点击邮件中的验证链接时调用的接口。验证成功后通常会重定向到前端页面。
+      security: []
+      parameters:
+        - name: token
+          in: query
+          required: true
+          schema:
+            type: string
+          description: 邮件中携带的验证令牌
+        - name: redirect
+          in: query
+          required: false
+          schema:
+            type: string
+            format: uri
+          description: 验证成功后的回跳地址（可选，需在白名单内）
+      responses:
+        '200':
+          description: 验证成功
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                    example: true
+                  data:
+                    type: object
+                    properties:
+                      message:
+                        type: string
+                        example: "邮箱验证成功"
+        '302':
+          description: 验证成功并重定向至前端页面
+        '422':
+          description: 令牌无效或已过期
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+  /auth/login:
+    post:
+      summary: 登录并返回用户信息与 JWT 令牌
+      description: |
+        登录系统。如果用户已绑定邮箱但未完成验证，将无法登录并返回 403 错误。
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+                - username
+                - password
+              properties:
+                username:
+                  type: string
+                password:
+                  type: string
+      responses:
+        '200':
+          description: 登录成功
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                    example: true
+                  data:
+                    type: object
+                    properties:
+                      user:
+                        type: object
+                        properties:
+                          id:
+                            type: integer
+                          username:
+                            type: string
+                          displayName:
+                            type: string
+                          email:
+                            type: string
+                          role:
+                            type: string
+                          apiKey:
+                            type: string
+                      token:
+                        type: string
+                        description: JWT 令牌，后续请求使用 Bearer 方式携带
+        '401':
+          description: 登录失败 (用户名或密码错误)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          description: 登录失败 (账户被禁用或邮箱未验证)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+  /auth/sso/login:
+    get:
+      summary: 发起 SSO 登录
+      description: |
+        将用户重定向至 SSO 授权页面。前端可通过 `redirect` 参数指定登录成功后的回调地址，
+        该地址会被编码进 OAuth2 `state` 参数，回调时后端会做白名单校验。
+      security: []
+      parameters:
+        - name: redirect
+          in: query
+          required: false
+          schema:
+            type: string
+            format: uri
+          description: |
+            登录成功后希望回跳的前端页面地址，必须在 `FRONTEND_URLS` 白名单内。
+            不传则使用默认的 `FRONTEND_URL`。
+          example: 'https://your-app-domain.com/login-success.html'
+      responses:
+        '302':
+          description: 重定向至 SSO 授权页面
+
+  /auth/sso/callback:
+    get:
+      summary: SSO 登录回调
+      description: |
+        SSO 服务授权完成后重定向至此端点。后端会用授权码换取令牌、获取用户信息、
+        自动创建或匹配本地用户，并将 JWT 令牌附加到前端回调地址的 `token` 查询参数中。
+      security: []
+      parameters:
+        - name: code
+          in: query
+          required: true
+          schema:
+            type: string
+          description: SSO 授权码
+        - name: state
+          in: query
+          required: false
+          schema:
+            type: string
+          description: 由 `/auth/sso/login` 编码的 base64url 状态参数，包含前端回调地址
+      responses:
+        '302':
+          description: 重定向至前端页面并附带 JWT 令牌
+        '400':
+          description: 缺少授权码
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+  /auth/forgot-password:
+    post:
+      summary: 请求重置密码验证码
+      description: 向用户邮箱发送一个 6 位数字验证码
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+                - email
+              properties:
+                email:
+                  type: string
+                  format: email
+      responses:
+        '200':
+          description: 验证码已发送
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                    example: true
+                  data:
+                    type: object
+                    properties:
+                      message:
+                        type: string
+                        example: 验证码已发送至您的邮箱
+        '404':
+          description: 邮箱未注册
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+  /auth/reset-password:
+    post:
+      summary: 提交验证码重置密码
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+                - email
+                - code
+                - newPassword
+              properties:
+                email:
+                  type: string
+                  format: email
+                code:
+                  type: string
+                  description: 6 位数字验证码
+                newPassword:
+                  type: string
+                  minLength: 6
+      responses:
+        '200':
+          description: 密码重置成功
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                    example: true
+                  data:
+                    type: object
+                    properties:
+                      message:
+                        type: string
+                        example: 密码重置成功
+        '422':
+          description: 验证码无效或已过期
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+  /auth/bind-email:
+    post:
+      summary: 请求变更邮箱验证码
+      description: |
+        向新邮箱发送验证码。验证码在 10 分钟内有效。
+        发送成功后需调用 `/auth/verify-bind-email` 提交验证码完成邮箱变更。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+                - email
+              properties:
+                email:
+                  type: string
+                  format: email
+                  description: 新邮箱地址
+      responses:
+        '200':
+          description: 验证码已发送
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                    example: true
+                  data:
+                    type: object
+                    properties:
+                      message:
+                        type: string
+                        example: 验证码已发送至新邮箱
+        '401':
+          description: 未登录或令牌无效
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          description: 邮箱已被占用
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '422':
+          description: 邮箱相同或发送过于频繁
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+  /auth/verify-bind-email:
+    post:
+      summary: 提交验证码完成邮箱变更
+      description: 提交由 `/auth/bind-email` 发送的验证码，验证通过后更新邮箱并标记为已验证。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+                - code
+              properties:
+                code:
+                  type: string
+                  description: 6 位数字验证码
+      responses:
+        '200':
+          description: 邮箱变更成功
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                    example: true
+                  data:
+                    type: object
+                    properties:
+                      id:
+                        type: integer
+                      username:
+                        type: string
+                      displayName:
+                        type: string
+                      email:
+                        type: string
+                      emailVerified:
+                        type: boolean
+        '401':
+          description: 未登录或令牌无效
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '422':
+          description: 验证码无效或已过期
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+  /auth/change-password:
+    post:
+      summary: 修改密码 (登录状态下)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+                - oldPassword
+                - newPassword
+              properties:
+                oldPassword:
+                  type: string
+                newPassword:
+                  type: string
+                  minLength: 6
+      responses:
+        '200':
+          description: 密码修改成功
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SuccessResponse'
+        '401':
+          description: 未登录或令牌无效
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '422':
+          description: 原密码错误或新旧密码相同
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+  /users/me:
+    get:
+      summary: 获取当前用户信息
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SuccessResponse'
+        '401':
+          description: 未登录或令牌无效
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+    patch:
+      summary: 更新当前用户资料 (昵称、邮箱等)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                displayName:
+                  type: string
+                email:
+                  type: string
+                  format: email
+                  description: 绑定或修改邮箱
+      responses:
+        '200':
+          description: 更新成功
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SuccessResponse'
+        '401':
+          description: 未登录或令牌无效
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          description: 该账户已被禁用
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          description: 邮箱已被占用
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+    delete:
+      summary: 注销账号
+      description: 永久删除当前用户账号及其所有关联数据（课程、学期、提醒配置等）。此操作不可撤销。
+      responses:
+        '204':
+          description: 注销成功
+        '401':
+          description: 未登录或令牌无效
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          description: 该账户已被禁用
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+  /users/me/unipush:
+    get:
+      summary: 查询 UniPush CID
+      description: 获取当前用户的 UniPush 客户端 CID
+      responses:
+        '200':
+          description: 查询成功
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                    example: true
+                  data:
+                    type: object
+                    properties:
+                      uniPush:
+                        type: string
+                        example: "550e8400-e29b-41d4-a716-446655440000"
+        '401':
+          description: 未登录或令牌无效
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+    patch:
+      summary: 更新 UniPush CID
+      description: 设置或更新当前用户的 UniPush 客户端 CID，用于消息推送
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+                - uniPush
+              properties:
+                uniPush:
+                  type: string
+      responses:
+        '200':
+          description: 更新成功
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SuccessResponse'
+
+  /users/me/api-key:
+    get:
+      summary: 获取 API Key
+      description: 获取用于外部调用的 API Key
+      responses:
+        '200':
+          description: 获取成功
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                  data:
+                    type: object
+                    properties:
+                      apiKey:
+                        type: string
+
+  /users/me/api-key/refresh:
+    post:
+      summary: 刷新 API Key
+      description: 生成并返回新的 API Key，旧的 API Key 将立即失效
+      responses:
+        '200':
+          description: 刷新成功
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                  data:
+                    type: object
+                    properties:
+                      apiKey:
+                        type: string
+
+  # 外部调用接口
+  /external/courses:
+    get:
+      summary: "[外部] 获取当前学期课程"
+      description: 使用 API Key 获取当前激活学期的课程列表
+      security: []
+      parameters:
+        - name: X-API-Key
+          in: header
+          required: false
+          schema:
+            type: string
+          description: 可以在 Header 中提供 API Key
+        - name: apiKey
+          in: query
+          required: false
+          schema:
+            type: string
+          description: 也可以在 Query 参数中提供 API Key
+        - name: weekNumber
+          in: query
+          required: false
+          schema:
+            type: integer
+          description: 周数 (可选)
+        - name: tagType
+          in: query
+          required: false
+          schema:
+            type: string
+          description: 标签类型 (可选)
+      responses:
+        '200':
+          description: 获取成功
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                  data:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/Course'
+                  meta:
+                    type: object
+                    properties:
+                      currentWeek:
+                        type: integer
+                        description: 当前激活学期的当前周次
+        '401':
+          description: API Key 无效或未提供
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+  # 用户管理相关 (仅管理员)
+  /users:
+    get:
+      summary: 列出所有用户 (管理员)
+      parameters:
+        - name: query
+          in: query
+          schema:
+            type: string
+          description: 搜索关键词 (用户名或昵称)
+        - name: page
+          in: query
+          schema:
+            type: integer
+            default: 1
+        - name: pageSize
+          in: query
+          schema:
+            type: integer
+            default: 20
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SuccessResponse'
+        '403':
+          description: 权限不足
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+  /users/{userId}:
+    parameters:
+      - name: userId
+        in: path
+        required: true
+        schema:
+          type: integer
+    get:
+      summary: 获取特定用户详情 (管理员)
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SuccessResponse'
+    patch:
+      summary: 更新用户信息 (管理员)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                username:
+                  type: string
+                displayName:
+                  type: string
+                email:
+                  type: string
+                  format: email
+                role:
+                  type: string
+                  enum: [user, admin, super_admin]
+                isActive:
+                  type: boolean
+      responses:
+        '200':
+          description: 更新成功
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SuccessResponse'
+    delete:
+      summary: 删除用户 (管理员)
+      responses:
+        '204':
+          description: 删除成功
+        '404':
+          description: 用户不存在
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+  /users/{userId}/status:
+    parameters:
+      - name: userId
+        in: path
+        required: true
+        schema:
+          type: integer
+    patch:
+      summary: 更新用户启用状态 (管理员)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+                - isActive
+              properties:
+                isActive:
+                  type: boolean
+      responses:
+        '200':
+          description: 更新成功
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SuccessResponse'
+
+  # 学期管理相关
+  /semesters:
+    get:
+      summary: 列出当前用户的学期
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SuccessResponse'
+        '401':
+          description: 未登录或令牌无效
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          description: 该账户已被禁用
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+    post:
+      summary: 创建学期
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                semesterName:
+                  type: string
+                totalWeeks:
+                  type: integer
+                currentWeek:
+                  type: integer
+                isActive:
+                  type: boolean
+                status:
+                  type: string
+                startDate:
+                  type: string
+                  format: date
+                  description: 开学日期 (YYYY-MM-DD)
+      responses:
+        '201':
+          description: 创建成功
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SuccessResponse'
+        '401':
+          description: 未登录或令牌无效
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          description: 该账户已被禁用
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+  /semesters/{semesterId}:
+    parameters:
+      - name: semesterId
+        in: path
+        required: true
+        schema:
+          type: integer
+    get:
+      summary: 获取指定学期详情
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SuccessResponse'
+        '401':
+          description: 未登录或令牌无效
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '404':
+          description: 学期不存在
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+    patch:
+      summary: 更新学期字段
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                semesterName:
+                  type: string
+                totalWeeks:
+                  type: integer
+                currentWeek:
+                  type: integer
+                isActive:
+                  type: boolean
+                status:
+                  type: string
+                startDate:
+                  type: string
+                  format: date
+                  description: 开学日期 (YYYY-MM-DD)
+      responses:
+        '200':
+          description: 更新成功
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SuccessResponse'
+        '401':
+          description: 未登录或令牌无效
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          description: 该账户已被禁用
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+    delete:
+      summary: 删除指定学期
+      responses:
+        '200':
+          description: 删除成功
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SuccessResponse'
+        '401':
+          description: 未登录或令牌无效
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          description: 该账户已被禁用
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+  /semesters/{semesterId}/activate:
+    parameters:
+      - name: semesterId
+        in: path
+        required: true
+        schema:
+          type: integer
+    post:
+      summary: 设为激活学期
+      responses:
+        '200':
+          description: 操作成功
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SuccessResponse'
+        '401':
+          description: 未登录或令牌无效
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          description: 该账户已被禁用
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+  # 课程与标签相关
+  /courses:
+    get:
+      summary: 筛选课程
+      parameters:
+        - name: semesterId
+          in: query
+          schema:
+            type: integer
+        - name: weekNumber
+          in: query
+          schema:
+            type: integer
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SuccessResponse'
+        '401':
+          description: 未登录或令牌无效
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          description: 该账户已被禁用
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+    post:
+      summary: 创建课程
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                tagTemplateIds:
+                  type: array
+                  items:
+                    type: integer
+      responses:
+        '201':
+          description: 创建成功
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SuccessResponse'
+        '401':
+          description: 未登录或令牌无效
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          description: 该账户已被禁用
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+  /courses/{courseId}:
+    parameters:
+      - name: courseId
+        in: path
+        required: true
+        schema:
+          type: integer
+    patch:
+      summary: 更新课程字段
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: true
+      responses:
+        '200':
+          description: 更新成功
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SuccessResponse'
+        '401':
+          description: 未登录或令牌无效
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          description: 该账户已被禁用
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+    delete:
+      summary: 删除课程
+      responses:
+        '200':
+          description: 删除成功
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SuccessResponse'
+        '401':
+          description: 未登录或令牌无效
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          description: 该账户已被禁用
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+  /tag-templates:
+    get:
+      summary: 列出标签模板
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SuccessResponse'
+
+    post:
+      summary: 新建标签模板
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                label:
+                  type: string
+      responses:
+        '201':
+          description: 创建成功
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SuccessResponse'
+        '409':
+          description: 标签重复
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+  /tag-templates/{tagId}:
+    parameters:
+      - name: tagId
+        in: path
+        required: true
+        schema:
+          type: integer
+    patch:
+      summary: 修改标签模板
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                label:
+                  type: string
+      responses:
+        '200':
+          description: 更新成功
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SuccessResponse'
+
+    delete:
+      summary: 删除标签模板
+      responses:
+        '200':
+          description: 删除成功
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SuccessResponse'
+
+  # 作息、Bark推送与通知日志
+  /time-slots:
+    get:
+      summary: 获取节次配置
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SuccessResponse'
+        '401':
+          description: 未登录或令牌无效
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          description: 该账户已被禁用
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+    post:
+      summary: 新增节次
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                periodOrder:
+                  type: integer
+      responses:
+        '201':
+          description: 创建成功
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SuccessResponse'
+        '401':
+          description: 未登录或令牌无效
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          description: 该账户已被禁用
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+  /time-slots/{slotId}:
+    parameters:
+      - name: slotId
+        in: path
+        required: true
+        schema:
+          type: integer
+    patch:
+      summary: 更新节次
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: true
+      responses:
+        '200':
+          description: 更新成功
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SuccessResponse'
+        '401':
+          description: 未登录或令牌无效
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          description: 该账户已被禁用
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+    delete:
+      summary: 删除节次
+      responses:
+        '200':
+          description: 删除成功
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SuccessResponse'
+        '401':
+          description: 未登录或令牌无效
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          description: 该账户已被禁用
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+  /bark/settings:
+    get:
+      summary: 获取Bark推送设置
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SuccessResponse'
+
+    put:
+      summary: 更新推送设置
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                barkKey:
+                  type: string
+      responses:
+        '200':
+          description: 更新成功
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SuccessResponse'
+
+  /notifications/logs:
+    get:
+      summary: 查看推送日志
+      parameters:
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            default: 50
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SuccessResponse'
+
+    post:
+      summary: 写入推送日志
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: true
+      responses:
+        '201':
+          description: 写入成功
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SuccessResponse'
+
+  # App 版本管理相关
+  /app-versions:
+    get:
+      summary: 列出版本记录
+      parameters:
+        - name: platform
+          in: query
+          schema:
+            type: integer
+            description: '1: Android, 2: iOS'
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SuccessResponse'
+
+    post:
+      summary: 创建版本记录
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+                - appPlatform
+                - versionCode
+                - versionName
+                - downloadUrl
+              properties:
+                appPlatform:
+                  type: integer
+                versionCode:
+                  type: integer
+                versionName:
+                  type: string
+                downloadUrl:
+                  type: string
+                updateDesc:
+                  type: string
+                isForce:
+                  type: boolean
+                isCurrent:
+                  type: boolean
+      responses:
+        '201':
+          description: 创建成功
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SuccessResponse'
+
+  /app-versions/latest:
+    get:
+      summary: 获取最新版本
+      parameters:
+        - name: platform
+          in: query
+          required: true
+          schema:
+            type: integer
+            description: '1: Android, 2: iOS'
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SuccessResponse'
+
+  /app-versions/{versionId}:
+    parameters:
+      - name: versionId
+        in: path
+        required: true
+        schema:
+          type: integer
+    patch:
+      summary: 更新版本记录
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: true
+      responses:
+        '200':
+          description: 更新成功
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SuccessResponse'
+
+    delete:
+      summary: 删除版本记录
+      responses:
+        '200':
+          description: 删除成功
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SuccessResponse'
+
+  /ai/analysis:
+    post:
+      summary: 获取 AI 本周课程分析与建议
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+                - courses
+                - weekNum
+              properties:
+                courses:
+                  type: array
+                  items:
+                    $ref: '#/components/schemas/Course'
+                weekNum:
+                  type: integer
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                  data:
+                    type: object
+                    properties:
+                      analysis:
+                        type: string
+        '400':
+          description: 参数错误
+        '401':
+          description: 未登录或令牌无效
+
+  /ai/chat:
+    post:
+      summary: 与 AI 进行通用对话
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+                - messages
+              properties:
+                messages:
+                  type: array
+                  items:
+                    type: object
+                    required:
+                      - role
+                      - content
+                    properties:
+                      role:
+                        type: string
+                        enum: [system, user, assistant]
+                      content:
+                        type: string
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                  data:
+                    type: object
+                    properties:
+                      response:
+                        type: string
+        '401':
+          description: 未登录或令牌无效
+
+components:
+  securitySchemes:
+    BearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: 使用登录/注册接口返回的 JWT 令牌，格式为 `Bearer <token>`
+
+  schemas:
+    SuccessResponse:
+      type: object
+      properties:
+        success:
+          type: boolean
+          example: true
+        data:
+          type: object
+          additionalProperties: true
+        meta:
+          type: object
+          nullable: true
+          additionalProperties: true
+
+    ErrorResponse:
+      type: object
+      properties:
+        success:
+          type: boolean
+          example: false
+        error:
+          type: object
+          properties:
+            message:
+              type: string
+            details:
+              type: object
+              nullable: true
+              additionalProperties: true
+
+    Course:
+      type: object
+      properties:
+        id:
+          type: integer
+        name:
+          type: string
+        teacher:
+          type: string
+          nullable: true
+        location:
+          type: string
+          nullable: true
+        dayOfWeek:
+          type: integer
+          minimum: 1
+          maximum: 7
+        startPeriod:
+          type: integer
+        endPeriod:
+          type: integer
+        weekPattern:
+          type: string
+          enum: [all, odd, even, custom]
+        weekStart:
+          type: integer
+        weekEnd:
+          type: integer
+        tagType:
+          type: string
+        tagName:
+          type: string
+          nullable: true
+        notes:
+          type: string
+          nullable: true
+        tagTemplateIds:
+          type: array
+          items:
+            type: integer
