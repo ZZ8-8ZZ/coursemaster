@@ -203,9 +203,3 @@ curl -X POST http://localhost:3100/api/v1/auth/login \
 | 2025-12-02 | 路由层 | 拆分资源路由并聚合到 `/api/v1`，JWT Bearer 令牌认证中间件生效 |
 | 2025-12-02 | 服务入口 | 落地 `src/server.js`，启用 CORS、morgan、健康检查与全局错误处理 |
 | 2025-12-02 | 文档 | 撰写本 README，记录架构、接口和日志 |
-
-## 7. 后续扩展建议
-
-1. ~~引入基于 token 的真正鉴权逻辑，替换临时的 `X-User-Id` 头。~~ ✅ 已完成 (JWT Bearer Token)
-2. 为响应增加 `requestId` 字段，方便日志追踪。
-3. 配合前端编写 OpenAPI 规范或 Postman Collection 以便自动化测试。
